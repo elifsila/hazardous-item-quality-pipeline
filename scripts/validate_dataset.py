@@ -19,8 +19,12 @@ def check_structure(dataset_dir):
             errors.append(f"missing {name}")
 
     yaml_path = dataset_dir / "dataset.yaml"
-    if yaml_path.exists():
-        lines = [line.strip() for line in yaml_path.read_text().splitlines()]
+    if yaml_path.is_file():
+        try:
+            lines = [line.strip() for line in yaml_path.read_text().splitlines()]
+        except UnicodeDecodeError:
+            errors.append("dataset.yaml: not a text file")
+            return errors
         for expected in ["train: images/train", "val: images/val", "nc: 1", "0: gas_cylinder"]:
             if expected not in lines:
                 errors.append(f"dataset.yaml: missing '{expected}'")
@@ -34,7 +38,13 @@ def check_label_file(label_path):
     num_boxes = 0
     seen = set()
 
-    for line_number, line in enumerate(label_path.read_text().splitlines(), start=1):
+    try:
+        text = label_path.read_text()
+    except UnicodeDecodeError:
+        errors.append(f"{label_path.name}: not a text file")
+        return errors, warnings, num_boxes
+
+    for line_number, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
             continue
         num_boxes += 1
@@ -69,9 +79,10 @@ def check_label_file(label_path):
 
         if w * h < 0.001:
             warnings.append(f"{where}: box covers less than 0.1% of the image, review it")
-        if line in seen:
+        box = (parts[0], x, y, w, h)
+        if box in seen:
             warnings.append(f"{where}: duplicate box")
-        seen.add(line)
+        seen.add(box)
 
     return errors, warnings, num_boxes
 
@@ -131,8 +142,20 @@ def check_images(dataset_dir):
 def check_manifest(dataset_dir, box_counts, splits):
     errors = []
 
-    with open(dataset_dir / "split_manifest.csv", newline="") as f:
-        rows = list(csv.DictReader(f))
+    try:
+        with open(dataset_dir / "split_manifest.csv", newline="") as f:
+            rows = list(csv.DictReader(f))
+    except (UnicodeDecodeError, csv.Error) as e:
+        errors.append(f"split_manifest.csv cannot be read ({e})")
+        return errors, []
+
+    columns = ["image_id", "split", "category", "is_negative", "num_boxes", "image_path", "label_path", "source_image"]
+    for line_number, row in enumerate(rows, start=2):
+        for column in columns:
+            if not row.get(column):
+                errors.append(f"split_manifest.csv line {line_number}: missing value for '{column}'")
+    if errors:
+        return errors, []
 
     manifest_ids = [row["image_id"] for row in rows]
     for image_id in sorted(set(splits) - set(manifest_ids)):
@@ -152,7 +175,9 @@ def check_manifest(dataset_dir, box_counts, splits):
             continue
 
         num_boxes = box_counts[image_id]
-        if int(row["num_boxes"]) != num_boxes:
+        if not row["num_boxes"].isdigit():
+            errors.append(f"{image_id}: num_boxes is not a number ({row['num_boxes']})")
+        elif int(row["num_boxes"]) != num_boxes:
             errors.append(f"{image_id}: manifest says {row['num_boxes']} boxes, label file has {num_boxes}")
 
         is_negative = row["category"] == "negative_samples"
@@ -169,11 +194,20 @@ def check_manifest(dataset_dir, box_counts, splits):
 def check_against_raw(dataset_dir, raw_dir, rows):
     errors = []
 
-    with zipfile.ZipFile(raw_dir / "annotations" / "gas_cylinder_annotations_v1.zip") as zf:
-        raw_labels = {}
-        for name in zf.namelist():
-            if name.startswith("labels/") and name.endswith(".txt"):
-                raw_labels[Path(name).stem] = zf.read(name)
+    zip_path = raw_dir / "annotations" / "gas_cylinder_annotations_v1.zip"
+    if not zip_path.is_file():
+        errors.append(f"annotation export not found: {zip_path}")
+        return errors
+
+    raw_labels = {}
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            for name in zf.namelist():
+                if name.startswith("labels/") and name.endswith(".txt"):
+                    raw_labels[Path(name).stem] = zf.read(name)
+    except zipfile.BadZipFile:
+        errors.append(f"annotation export is not a valid zip file: {zip_path}")
+        return errors
 
     for row in rows:
         image_id = row["image_id"]
@@ -219,11 +253,13 @@ def main():
 
     train_ids = [i for i in splits if splits[i] == "train"]
     val_ids = [i for i in splits if splits[i] == "val"]
+    positives = [i for i in box_counts if box_counts[i] > 0]
     negatives = [i for i in box_counts if box_counts[i] == 0]
 
     print(f"Checked {dataset_dir}")
     print(f"  images:      {len(splits)}  (train {len(train_ids)}, val {len(val_ids)})")
     print(f"  boxes:       {sum(box_counts.values())}")
+    print(f"  positives:   {len(positives)}")
     print(f"  negatives:   {len(negatives)}")
     print(f"  warnings:    {len(warnings)}")
     print(f"  errors:      {len(errors)}")

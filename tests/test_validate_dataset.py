@@ -111,6 +111,8 @@ class ValidateDatasetTest(unittest.TestCase):
         self.assert_passes(result)
         self.assertEqual(self.summary(result, "warnings"), 0)
         self.assertEqual(self.summary(result, "boxes"), 2)
+        self.assertEqual(self.summary(result, "positives"), 2)
+        self.assertEqual(self.summary(result, "negatives"), 0)
 
     # 2
     def test_missing_label_file_is_an_error(self):
@@ -185,6 +187,23 @@ class ValidateDatasetTest(unittest.TestCase):
         self.assertEqual(self.summary(result, "warnings"), 1)
         self.assertIn("A.txt line 2: duplicate box", result.stdout)
 
+    def test_duplicate_box_written_differently_is_a_warning(self):
+        self.build_dataset([{"image_id": "A", "split": "train", "label": f"{GOOD_BOX}\n0  0.50 0.5 0.400 0.6\n"}])
+
+        result = self.run_validator()
+
+        self.assert_passes(result)
+        self.assertEqual(self.summary(result, "warnings"), 1)
+        self.assertIn("A.txt line 2: duplicate box", result.stdout)
+
+    def test_close_but_different_boxes_are_not_duplicates(self):
+        self.build_dataset([{"image_id": "A", "split": "train", "label": f"{GOOD_BOX}\n0 0.5 0.5 0.4 0.61\n"}])
+
+        result = self.run_validator()
+
+        self.assert_passes(result)
+        self.assertEqual(self.summary(result, "warnings"), 0)
+
     # 8
     def test_corrupt_image_is_an_error(self):
         corrupt = make_jpeg((255, 0, 0))[:100]
@@ -215,6 +234,7 @@ class ValidateDatasetTest(unittest.TestCase):
         result = self.run_validator()
 
         self.assert_passes(result)
+        self.assertEqual(self.summary(result, "positives"), 1)
         self.assertEqual(self.summary(result, "negatives"), 1)
         self.assertEqual((self.dataset_dir / "labels" / "train" / "N.txt").read_text(), "")
 
@@ -240,6 +260,66 @@ class ValidateDatasetTest(unittest.TestCase):
         result = self.run_validator()
 
         self.assertEqual(result.returncode, 1, "identical image in train and val was accepted:\n" + result.stdout)
+
+
+    def assert_no_traceback(self, result):
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_missing_dataset_folder_is_reported(self):
+        self.build_dataset([{"image_id": "A", "split": "train", "label": GOOD_BOX + "\n"}])
+        self.dataset_dir = self.dataset_dir.parent / "does_not_exist"
+
+        result = self.run_validator()
+
+        self.assert_fails_with(result, "missing dataset.yaml")
+        self.assert_no_traceback(result)
+
+    def test_missing_annotation_export_is_reported(self):
+        self.build_dataset([{"image_id": "A", "split": "train", "label": GOOD_BOX + "\n"}])
+        (self.raw_dir / "annotations" / "gas_cylinder_annotations_v1.zip").unlink()
+
+        result = self.run_validator()
+
+        self.assert_fails_with(result, "annotation export not found", errors=1)
+        self.assert_no_traceback(result)
+
+    def test_broken_annotation_export_is_reported(self):
+        self.build_dataset([{"image_id": "A", "split": "train", "label": GOOD_BOX + "\n"}])
+        (self.raw_dir / "annotations" / "gas_cylinder_annotations_v1.zip").write_text("not a zip")
+
+        result = self.run_validator()
+
+        self.assert_fails_with(result, "annotation export is not a valid zip file", errors=1)
+        self.assert_no_traceback(result)
+
+    def test_manifest_with_missing_column_is_reported(self):
+        self.build_dataset([{"image_id": "A", "split": "train", "label": GOOD_BOX + "\n"}])
+        manifest = self.dataset_dir / "split_manifest.csv"
+        manifest.write_text(manifest.read_text().replace(",num_boxes", ",boxes"))
+
+        result = self.run_validator()
+
+        self.assert_fails_with(result, "split_manifest.csv line 2: missing value for 'num_boxes'")
+        self.assert_no_traceback(result)
+
+    def test_manifest_with_non_numeric_box_count_is_reported(self):
+        self.build_dataset([{"image_id": "A", "split": "train", "label": GOOD_BOX + "\n"}])
+        manifest = self.dataset_dir / "split_manifest.csv"
+        manifest.write_text(manifest.read_text().replace(",false,1,", ",false,one,"))
+
+        result = self.run_validator()
+
+        self.assert_fails_with(result, "A: num_boxes is not a number (one)", errors=1)
+        self.assert_no_traceback(result)
+
+    def test_binary_label_file_is_reported(self):
+        self.build_dataset([{"image_id": "A", "split": "train", "label": GOOD_BOX + "\n"}])
+        (self.dataset_dir / "labels" / "train" / "A.txt").write_bytes(b"\xff\xfe\x00")
+
+        result = self.run_validator()
+
+        self.assert_fails_with(result, "train/A.txt: not a text file")
+        self.assert_no_traceback(result)
 
 
 if __name__ == "__main__":
