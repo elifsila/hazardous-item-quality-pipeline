@@ -1,9 +1,12 @@
 import argparse
 import csv
+import hashlib
 import math
 import sys
 import zipfile
 from pathlib import Path
+
+from PIL import Image
 
 ROOT = Path(__file__).parent.parent
 
@@ -102,6 +105,29 @@ def check_labels(dataset_dir):
     return errors, warnings, box_counts, splits
 
 
+def check_images(dataset_dir):
+    errors = []
+    images_by_hash = {}
+
+    for split in ["train", "val"]:
+        for image_path in sorted((dataset_dir / "images" / split).glob("*.jpg")):
+            try:
+                with Image.open(image_path) as image:
+                    image.load()
+            except Exception as e:
+                errors.append(f"{split}/{image_path.name}: image cannot be decoded ({e})")
+
+            image_hash = hashlib.sha256(image_path.read_bytes()).hexdigest()
+            images_by_hash.setdefault(image_hash, []).append(f"{split}/{image_path.name}")
+
+    for paths in images_by_hash.values():
+        splits_found = {path.split("/")[0] for path in paths}
+        if len(splits_found) > 1:
+            errors.append(f"identical image in train and val: {', '.join(paths)}")
+
+    return errors
+
+
 def check_manifest(dataset_dir, box_counts, splits):
     errors = []
 
@@ -181,9 +207,10 @@ def main():
         return 1
 
     label_errors, warnings, box_counts, splits = check_labels(dataset_dir)
+    image_errors = check_images(dataset_dir)
     manifest_errors, rows = check_manifest(dataset_dir, box_counts, splits)
     raw_errors = check_against_raw(dataset_dir, raw_dir, rows)
-    errors = label_errors + manifest_errors + raw_errors
+    errors = label_errors + image_errors + manifest_errors + raw_errors
 
     for warning in warnings:
         print(f"warning: {warning}")
