@@ -36,4 +36,4 @@ Normalize coordinates by image width and height, respectively. All coordinates m
 
 ### 5. Quality assurance
 
-Pilot-label five diverse images, including a negative and a difficult case, then refine and freeze these rules. Review every image for missed objects, incorrect classes, loose boxes, duplicate boxes and correct negatives. Resolve review flags before export. Run automated dataset validation after conversion and train/validation splitting. Record ambiguous cases in a review log, including the image ID, object location, reason for uncertainty, and final decision.
+Pilot-label five diverse images, including a negative and a difficult case, then refine and freeze these rules. Review every image for missed objects, incorrect classes, loose boxes, duplicate boxes and correct negatives. Resolve review flags before export. Run automated dataset validation after conversion and train/validation splitting.
